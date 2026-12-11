@@ -349,16 +349,46 @@ foreach (var k in roomNames.Keys)
 Console.WriteLine($"Room names baked for the F4 report: {Data.Rooms.Count}, " +
                   $"{nRoomOver} of them named by hand.");
 
+// Objects whose mechanical name says nothing to a listener, named by hand. Written into
+// BOTH name maps, so the override holds whether F1 is on or off - ds_map_add will not
+// replace a key that is already there, so the generated line is skipped, not shadowed.
+//
+// Hospital_Soda_Btn is the button you pry out of the vending machine to repair the
+// elevator phone. Mechanically it read 'Btn', which is how a player came to report being
+// unable to find the key the phone puzzle needs - it was there, under a name nobody would
+// connect with anything.
+var objNames = new Dictionary<string, string>
+{
+    { "Hospital_Soda_Btn", "Loose keypad button" },
+};
+foreach (var k in objNames.Keys)
+    if (Data.GameObjects.ByName(k) == null)
+        Console.WriteLine($"  object name override is stale, no such object: {k}");
+
+// Abbreviations the game's own names use, spelt out wherever a token is spoken.
+var tokenWords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    { "Btn", "Button" }, { "Nbr", "Number" }, { "Snd", "Sound" },
+};
+string SpeakToks(IEnumerable<string> ts) =>
+    string.Join(" ", ts.Select(t => tokenWords.TryGetValue(t, out var w) ? w : t));
+
 var prettyLines = new System.Text.StringBuilder();
 int nPretty = 0;
 foreach (var o in Data.GameObjects)
 {
     var pn = o.Name?.Content;
     if (!SpeakableName(pn)) continue;
+    if (objNames.TryGetValue(pn, out var hand))
+    {
+        prettyLines.Append("    ds_map_add(a11y_pretty, " + pn + ", \"" + hand + "\");\n");
+        nPretty++;
+        continue;
+    }
     var toks = TrimMask(pn);
     if (toks == null) continue;
     prettyLines.Append("    ds_map_add(a11y_pretty, " + pn + ", \"" +
-                       string.Join(" ", toks) + "\");" + "\n");
+                       SpeakToks(toks) + "\");" + "\n");
     nPretty++;
 }
 Console.WriteLine($"Names with a trailing Mask trimmed: {nPretty}.");
@@ -406,14 +436,27 @@ foreach (var o in Data.GameObjects)
 {
     var sn = o.Name?.Content;
     if (!SpeakableName(sn)) continue;
+    if (objNames.TryGetValue(sn, out var handS))
+    {
+        shortLines.Append("    ds_map_add(a11y_short, " + sn + ", \"" + handS + "\");\n");
+        nShort++;
+        continue;
+    }
     if (!stripByObj.TryGetValue(sn, out var k) || k < 1) continue;
 
     var toks = TrimMask(sn) ?? new System.Collections.Generic.List<string>(sn.Split('_'));
     if (k >= toks.Count) continue;      // the trailing Mask may have been all that was left
+
+    // Never strip down to a bare number or a single letter. Flat_Staircase_Door_02 in
+    // Lvl_Flat_Staircase was read out as '02' - a door, spoken as a number - and
+    // Bridge_05_B as 'B'. Give back tokens until something wordlike leads what is left.
+    bool Bare(string t) => t.Length <= 1 || t.All(char.IsDigit);
+    while (k > 0 && toks.Skip(k).All(Bare)) k--;
+    if (k < 1) continue;
     toks.RemoveRange(0, k);
 
     shortLines.Append("    ds_map_add(a11y_short, " + sn + ", \"" +
-                      string.Join(" ", toks) + "\");" + "\n");
+                      SpeakToks(toks) + "\");" + "\n");
     nShort++;
 }
 Console.WriteLine($"Names with the area stripped: {nShort}.");
@@ -636,8 +679,12 @@ var eventRows = new (string obj, string text)[]
      "The drawing changes while you are looking at it."),
 
     // ---- chapter 2, the hospital
+    // Carries what the 'fingers' flag row used to say: the same press creates this and sets
+    // the flag, only one line is spoken per frame, and the event sweep runs first - so the
+    // flag's sentence was recorded and never heard.
     ("Hospital_Patient_Pain",
-     "The patient screams."),
+     "The scissors take the patient's fingers off. The patient screams, and the fingers " +
+     "are lying loose on the bed."),
     ("Hospital_Make_Call",
      "You dial. The phone rings at the other end."),
     ("Hospital_Recieve_Call",
@@ -711,7 +758,7 @@ var eventRows = new (string obj, string text)[]
 
     // ---- chapter 6, the flats
     ("Hall_Broken_Mirror_Cutscene",
-     "The mirror breaks."),
+     "The mirror breaks, and the way through it is gone."),
     ("Hall_Bell_Cutscene",
      "A doorbell rings twice somewhere in the building."),
     ("Board_Bell_Cutscene",
@@ -762,12 +809,14 @@ var flagRows = new (string obj, string var_, string text)[]
     ("Bridge_Controller", "device_broken",
      "The casing splits open. There is a lever inside it and a handful of cut wires."),
 
-    ("Hospital_Controller", "fingers",
-     "The scissors take the patient's fingers off. They are lying loose on the bed."),
+    // hand_fixed is set by gluing the fingers back, but ALSO by the nurse's healing and by
+    // the ending's healing, so the line cannot say how. 'fingers' moved into the
+    // Hospital_Patient_Pain event (the soup route has its own dialogue). 'pervert' is
+    // gone: it is set when the masked man walks off at the start of the chapter as well as
+    // on gluing the hand, it marks the peeper being in place, and nothing a sighted player
+    // sees changes at that moment - 'Somebody saw you do that' was heard on loading a save.
     ("Controller", "hand_fixed",
-     "The fingers are glued back onto your hand. It works again."),
-    ("Hospital_Controller", "pervert",
-     "Somebody saw you do that."),
+     "Your hand works again."),
 
     ("Graveyard_Controller", "night",
      "The sky goes out. It is night in the graveyard now."),
@@ -800,8 +849,6 @@ var flagRows = new (string obj, string var_, string text)[]
     ("Controller_Hospital_B", "bird_attacked",
      "The bird is finished with you."),
 
-    ("Flat_Controller", "broken_mirror",
-     "The mirror breaks and the way through it is gone."),
     ("Flat_Controller", "toilet_repaired",
      "The toilet is fixed."),
 
@@ -846,14 +893,20 @@ foreach (var row in flagRows)
         // no object and no variable name because there is no instance to name.
         //
         // So the guard has to be on the instance the find returned, never on the object.
-        "                    a_fv = 0;\n" +
+        // -1 while the holder does not exist. A flag is only news when it goes from a
+        // 0 that was actually seen to set: a chapter controller that turns up with flags
+        // already set - a save being loaded, or a chapter whose opening sets them - is
+        // the story so far, not something that just happened. That was heard: loading a
+        // hospital save said 'Somebody saw you do that.' out of nowhere.
+        "                    a_fv = -1;\n" +
         "                    a_fi = instance_find(" + row.obj + ", 0);\n" +
         "                    if (instance_exists(a_fi))\n" +
         "                    {\n" +
+        "                        a_fv = 0;\n" +
         "                        if (a_fi." + row.var_ + ")\n" +
         "                            a_fv = 1;\n" +
         "                    }\n" +
-        "                    if (a_fv && ds_list_find_value(a11y_flgl, " + nFlag + ") == 0)\n" +
+        "                    if (a_fv == 1 && ds_list_find_value(a11y_flgl, " + nFlag + ") == 0)\n" +
         "                    {\n" +
         "                        if (a11y_ready && a_evsaid == 0)\n" +
         "                        {\n" +
@@ -862,7 +915,7 @@ foreach (var row in flagRows)
         "                        }\n" +
         "                    }\n" +
         "                    ds_list_replace(a11y_flgl, " + nFlag + ", a_fv);\n");
-    flagSeed.Append("    ds_list_add(a11y_flgl, 0);\n");
+    flagSeed.Append("    ds_list_add(a11y_flgl, -1);\n");
     nFlag++;
 }
 Console.WriteLine($"Story flags watched: {nFlag} of {flagRows.Length}.");
@@ -3099,9 +3152,33 @@ foreach (var o in Data.GameObjects)
 
     var press = PressCodeFor(o);
     if (press?.Instructions == null) continue;
-    bool adds = false;
+    bool adds = false, hands = false;
     foreach (var ins in press.Instructions)
-        if (ins.ValueFunction?.Name?.Content == "_item_add") { adds = true; break; }
+    {
+        var fnp = ins.ValueFunction?.Name?.Content;
+        if (fnp == "_item_add") { adds = true; break; }
+        if (fnp == "event_user") hands = true;
+    }
+    // A press that hands over to one of the object's own later user events, which then
+    // does the taking. Ending_Flat_Room_Sausage_Mask and Forest_Beehive both press into
+    // event_user(2), and it is Other_12 that calls _item_add - so the sausage read 'use'.
+    if (!adds && hands)
+    {
+        for (var pp = o; pp != null && !adds; pp = pp.ParentId)
+        {
+            var lstp = pp.Events[(int)EventType.Other];
+            if (lstp == null) continue;
+            foreach (var ev in lstp)
+            {
+                if (ev.EventSubtype < 12 || ev.EventSubtype > 25 || ev.Actions.Count == 0) continue;
+                var uc = ev.Actions[0].CodeId;
+                if (uc?.Instructions == null) continue;
+                foreach (var ins in uc.Instructions)
+                    if (ins.ValueFunction?.Name?.Content == "_item_add") { adds = true; break; }
+                if (adds) break;
+            }
+        }
+    }
     if (!adds) continue;
 
     pickLines.Append("    ds_map_add(a11y_pick, " + pkn + ", 1);\n");
@@ -3196,7 +3273,7 @@ Console.WriteLine($"Objects that only hurt you: {nHurt}.");
 // look-at-only decoration placed in numbered sets, which is exactly what the filter is for.
 var clutterRx = new System.Text.RegularExpressions.Regex(
                     "grave_debris|bird_dead|dead_bird|candle_night|blood|stain|" +
-                    "_mess|_gore|_piss|_dirt|spider_web|cobweb|_rubble|_debris|" +
+                    "_mess(?![a-z])|_gore|_piss|_dirt|spider_web|cobweb|_rubble|_debris|" +
                     // The numbered decoration sets. Exporting every drawn hotspot in the
                     // game and looking at it settled what these are: eight to ten copies
                     // per room of one crack in the concrete or one broken-off chip, and
@@ -3233,6 +3310,9 @@ bool ClutterSafe(UndertaleGameObject o)
         {
             var fn = ins.ValueFunction?.Name?.Content;
             if (fn == "_item_add" || fn == "_check_item") return false;
+            // A press that takes you somewhere: Hospital_Bird_Dead opens a close-up room
+            // with its own picture description, and 'bird_dead' had filed it as clutter.
+            if (fn == "room_goto") return false;
         }
     return true;
 }
@@ -3259,6 +3339,15 @@ Console.WriteLine($"Clutter objects behind the F2 filter: {nClutter} " +
 // Toggleable at runtime rather than removed, because a couple of them do answer to an item.
 
 var stateLines = new System.Text.StringBuilder();
+var notDials = new HashSet<string>
+{
+    "Memories_Room_Kid_Paper", "Memories_Room_Kid_Paper_02", "Memories_Room_Kid_Paper_03",
+    "Forest_Road_Man", "Forest_Road_Tire", "Forest_Wheel_Goo_Mask",
+    "Graveyard_Sign_Star", "Bridge_Homeless_Difference",
+};
+foreach (var nd in notDials)
+    if (Data.GameObjects.ByName(nd) == null)
+        Console.WriteLine($"  not-a-dial entry is stale, no such object: {nd}");
 int nState = 0;
 
 var catLines = new System.Text.StringBuilder();
@@ -3293,7 +3382,11 @@ foreach (var o in Data.GameObjects)
     }
     else nScen++;
 
-    if (KeepsCounter(o))
+    // 'nbr' is a dial on most of these and something else entirely on a few, where
+    // reading it as a position was simply false: the kid's drawings start at -1 and then
+    // hold which drawing they are, the forest road pieces hold a fixed threshold that never
+    // moves, the star sign an id and the homeless man a press count.
+    if (KeepsCounter(o) && !notDials.Contains(oname))
     {
         stateLines.Append("    ds_map_add(a11y_state, " + oname + ", 1);\n");
         nState++;
@@ -3325,6 +3418,7 @@ string initBody = @"
     // game's own controls changes until it is asked for.
     a11y_inv = 0;
     a11y_inv_idx = 0;
+    a11y_ipend = 0;    // frames until an Enter in the inventory may speak - see the reader
 
     // Scene navigation. The focus is remembered as an INSTANCE, not a position - see the
     // tick for why that matters.
@@ -3667,7 +3761,7 @@ string initBody = @"
     ds_map_add(a11y_lbl, ""Slot_Delete"",     ""Delete"");    ds_map_add(a11y_act, ""Slot_Delete"", 0);
     ds_map_add(a11y_lbl, ""Slot_Back"",       ""Back"");      ds_map_add(a11y_act, ""Slot_Back"", 0);
     ds_map_add(a11y_lbl, ""Slot_Delete_Yes"", ""Yes"");       ds_map_add(a11y_act, ""Slot_Delete_Yes"", 1);
-    ds_map_add(a11y_lbl, ""Slot_Delete_No"",  ""No"");        ds_map_add(a11y_act, ""Slot_Delete_No"", 1);
+    ds_map_add(a11y_lbl, ""Slot_Delete_No"",  ""No"");        ds_map_add(a11y_act, ""Slot_Delete_No"", 4);
 
     // --- pause / options: plain buttons ---
     ds_map_add(a11y_lbl, ""Game_Menu_Resume"",   ""Resume"");       ds_map_add(a11y_act, ""Game_Menu_Resume"", 1);
@@ -3678,7 +3772,7 @@ string initBody = @"
     ds_map_add(a11y_lbl, ""Game_Menu_Screen_Set_Fullscreen"",   ""Apply Fullscreen"");  ds_map_add(a11y_act, ""Game_Menu_Screen_Set_Fullscreen"", 1);
     ds_map_add(a11y_lbl, ""Game_Menu_Screen_Fullscren_Center"", ""Center Fullscreen""); ds_map_add(a11y_act, ""Game_Menu_Screen_Fullscren_Center"", 1);
     ds_map_add(a11y_lbl, ""Game_Menu_Sure_Yes"", ""Yes"");  ds_map_add(a11y_act, ""Game_Menu_Sure_Yes"", 1);
-    ds_map_add(a11y_lbl, ""Game_Menu_Sure_No"",  ""No"");   ds_map_add(a11y_act, ""Game_Menu_Sure_No"", 1);
+    ds_map_add(a11y_lbl, ""Game_Menu_Sure_No"",  ""No"");   ds_map_add(a11y_act, ""Game_Menu_Sure_No"", 4);
 
     // --- options: sliders (left/right adjust) ---
     // Game_Menu_Volume is ONE object hosting THREE sliders, so it becomes three focus
@@ -3732,6 +3826,14 @@ string initBody = @"
     // key before trusting any of them.
     ds_map_add(a11y_lbl, ""@a11y"", 1);
 
+    // Load detector. The same counter is kept here, in a ds_list - which a save file
+    // never holds, so game_load leaves it alone - and on the marker's image_xscale, which
+    // a save file DOES hold, so game_load rewinds it. The tick advances both every frame;
+    // the frame they disagree is the frame a save was loaded. The marker has no sprite
+    // and no events, so its scale means nothing to the game.
+    a11y_tick = ds_list_create();
+    ds_list_add(a11y_tick, 1);
+
     // Initialised-marker, created LAST so that its existence means the init ran to
     // completion. Persistent, or a room change would destroy it and force a needless
     // re-init every time; invisible and sprite-less, so it draws nothing and collides
@@ -3739,6 +3841,7 @@ string initBody = @"
     a11y_mk = instance_create(x, y, Worm_February);
     a11y_mk.persistent = 1;
     a11y_mk.visible = 0;
+    a11y_mk.image_xscale = 1;
 
     // The marker carries the authoritative copy of every one of these. Controller's own
     // are a per-frame working cache - see the hydrate/persist note in the tick.
@@ -3909,6 +4012,33 @@ if (id == instance_find(Controller, 0))
     var a_live = 0;
     var a_mk = instance_find(Worm_February, 0);
 
+    // Paused. Pause's Create calls instance_deactivate_all, which takes the marker off the
+    // active list too - so the find above came back empty, the guard below read that as
+    // 'never initialised', and the whole mod re-initialised on EVERY pause: a fresh
+    // marker and fresh lists, a leak each time, and on resume every item and every
+    // status announced again as though just gained. The marker has no events and no
+    // sprite, so simply putting it back on the active list is free.
+    //
+    // Tested in the running game, because it contradicts what the crash notes assumed:
+    // while paused, instance_exists(Worm_February) and instance_number(Worm_February) both
+    // answer 0 here. A deactivated marker is indistinguishable from a missing one, so on
+    // the first frame it cannot be found we ask for it back and skip the frame, and only
+    // if it is STILL missing on the next do we initialise. Activation does not land until
+    // later in the frame, which is why this cannot just look again straight away. The
+    // 'tried once' flag is Controller's own friction: a built-in, so it is there whatever
+    // a save restored, and inert, since Controller has no sprite and never moves. Our code
+    // is the last thing in Controller's Step, so exit skips nothing of the game's.
+    if (!instance_exists(a_mk))
+    {
+        if (friction == 0)
+        {
+            friction = 1;
+            instance_activate_object(Worm_February);
+            exit;
+        }
+    }
+    friction = 0;
+
     // Guarded on the INSTANCE, not on the object. instance_deactivate_all - which every
     // pause menu in this game calls - takes the marker off the active list that
     // instance_find walks while instance_exists(Worm_February) still answers true, so the
@@ -3936,6 +4066,27 @@ if (id == instance_find(Controller, 0))
     // as before; these copies are just a cache, refreshed here and written back at the end,
     // which is what makes the Controller being swapped out from under us survivable.
 /*HYDRATE*/
+
+    // A save was just loaded: the marker came back from the file with the counter it had
+    // when the save was written. Everything the story sweeps remember is about the world
+    // before the load, so forget it - flags go back to unseen, and any event object
+    // already standing in the loaded room counts as seen rather than as just appearing.
+    if (instance_exists(a_mk))
+    {
+        var a_tk = ds_list_find_value(a11y_tick, 0);
+        if (a_mk.image_xscale != a_tk)
+        {
+            for (var a_lq = 0; a_lq < ds_list_size(a11y_flgl); a_lq += 1)
+                ds_list_replace(a11y_flgl, a_lq, -1);
+            for (var a_lq2 = 0; a_lq2 < ds_list_size(a11y_evon); a_lq2 += 1)
+                ds_list_replace(a11y_evon, a_lq2, 1);
+        }
+        a_tk += 1;
+        if (a_tk > 1000000)
+            a_tk = 1;
+        ds_list_replace(a11y_tick, 0, a_tk);
+        a_mk.image_xscale = a_tk;
+    }
 
     // Control silences speech, the screen-reader convention. It sits out here rather
     // than with the menu keys so it also works during dialogue and in the inventory.
@@ -4047,25 +4198,28 @@ if (id == instance_find(Controller, 0))
         // game shows it by making a second sprite visible over the hole.
         if (room == Lvl_Memories_Map)
         {
-            if (instance_exists(Memories_Drawing_Map_Cut))
+            var a_cut_Memories_Drawing_Map_Cut = instance_find(Memories_Drawing_Map_Cut, 0);
+            if (instance_exists(a_cut_Memories_Drawing_Map_Cut))
             {
-                if (Memories_Drawing_Map_Cut.visible)
+                if (a_cut_Memories_Drawing_Map_Cut.visible)
                     a_picd += "" The key has been cut out of the corner."";
             }
         }
         if (room == Lvl_Memories_Treasure)
         {
-            if (instance_exists(Memories_Drawing_Key_Cut))
+            var a_cut_Memories_Drawing_Key_Cut = instance_find(Memories_Drawing_Key_Cut, 0);
+            if (instance_exists(a_cut_Memories_Drawing_Key_Cut))
             {
-                if (Memories_Drawing_Key_Cut.visible)
+                if (a_cut_Memories_Drawing_Key_Cut.visible)
                     a_picd += "" The key has been cut out of the corner."";
             }
         }
         if (room == Lvl_Memories_Drawing_Happy)
         {
-            if (instance_exists(Memories_Happy_Sun_Cut))
+            var a_cut_Memories_Happy_Sun_Cut = instance_find(Memories_Happy_Sun_Cut, 0);
+            if (instance_exists(a_cut_Memories_Happy_Sun_Cut))
             {
-                if (Memories_Happy_Sun_Cut.visible)
+                if (a_cut_Memories_Happy_Sun_Cut.visible)
                     a_picd += "" The sun has been cut out of the corner."";
             }
         }
@@ -4100,6 +4254,40 @@ if (id == instance_find(Controller, 0))
                 if (a_sei.visible)
                     a_picd += "" A bloodshot eyeball lies over the plug hole, its nerve trailing behind it."";
             }
+        }
+    }
+
+    // The elevator phone's keypad with its 2 key gone. A sighted player sees the gap on
+    // arrival; from the keyboard the keys are typed rather than walked, so the gap was
+    // never in any list and the phone simply would not dial 555-279. Reported as the
+    // puzzle not explaining that a key was missing. Off the good route the whole keypad is
+    // dead, and the game draws ERROR on the display instead of a number.
+    var a_pb2i = instance_find(Hospital_Phone_Btn2, 0);
+    if (instance_exists(a_pb2i))
+    {
+        var a_pb2t = """";
+        if (!ending_good)
+            a_pb2t = ""The telephone display shows ERROR."";
+        else if (!a_pb2i.active)
+            a_pb2t = ""The 2 key is missing from the keypad. There is an empty socket where it should be."";
+        if (a_pb2t != """")
+        {
+            if (a_picd == """")
+                a_picd = a_pb2t;
+            else
+                a_picd += "" "" + a_pb2t;
+        }
+    }
+
+    // The vending machine. The button you pry out for the phone is a separate sprite
+    // laid over the keypad, so the baked picture text never mentioned it.
+    if (room == Lvl_Hospital_Soda_Machine)
+    {
+        var a_sbt = instance_find(Hospital_Soda_Btn, 0);
+        if (instance_exists(a_sbt))
+        {
+            if (a_sbt.playable)
+                a_picd += "" One of the buttons sits loose in its socket."";
         }
     }
 
@@ -4232,7 +4420,9 @@ if (id == instance_find(Controller, 0))
             }
         }
     }
-    if (a_cwn != a11y_cw_last)
+    // Not while paused: Pause deactivates the window, the find above comes back empty,
+    // and remembering that made the whole window read out again on every resume.
+    if (a_cwn != a11y_cw_last && !instance_exists(Pause))
     {
         a11y_cw_last = a_cwn;
         if (a_cwn != """" && a11y_ready)
@@ -4304,16 +4494,21 @@ if (id == instance_find(Controller, 0))
     // names, so they are what gets read out rather than a raw number the game never shows
     // anyone. Listed worst-last so the most severe wins.
     var a_wound = ""unhurt"";
-    if (instance_exists(Status_Wounds))
-        a_wound = Status_Wounds.name;
-    if (instance_exists(Status_Wounds_Deep))
-        a_wound = Status_Wounds_Deep.name;
-    if (instance_exists(Status_Wounds_Critical))
-        a_wound = Status_Wounds_Critical.name;
-    if (instance_exists(Status_Wounds_Deadly))
-        a_wound = Status_Wounds_Deadly.name;
-    if (instance_exists(Status_Wounds_Agony))
-        a_wound = Status_Wounds_Agony.name;
+    var a_wd_Status_Wounds = instance_find(Status_Wounds, 0);
+    if (instance_exists(a_wd_Status_Wounds))
+        a_wound = a_wd_Status_Wounds.name;
+    var a_wd_Status_Wounds_Deep = instance_find(Status_Wounds_Deep, 0);
+    if (instance_exists(a_wd_Status_Wounds_Deep))
+        a_wound = a_wd_Status_Wounds_Deep.name;
+    var a_wd_Status_Wounds_Critical = instance_find(Status_Wounds_Critical, 0);
+    if (instance_exists(a_wd_Status_Wounds_Critical))
+        a_wound = a_wd_Status_Wounds_Critical.name;
+    var a_wd_Status_Wounds_Deadly = instance_find(Status_Wounds_Deadly, 0);
+    if (instance_exists(a_wd_Status_Wounds_Deadly))
+        a_wound = a_wd_Status_Wounds_Deadly.name;
+    var a_wd_Status_Wounds_Agony = instance_find(Status_Wounds_Agony, 0);
+    if (instance_exists(a_wd_Status_Wounds_Agony))
+        a_wound = a_wd_Status_Wounds_Agony.name;
 
     // Taking a hit is otherwise conveyed by a wince, a stain and a sound - nothing a
     // screen reader can pass on, and nothing that says how bad it now is.
@@ -4474,9 +4669,12 @@ if (id == instance_find(Controller, 0))
     // and nothing else: the roll is a sprite frame on Board_Dice, your position is where a
     // token sits on the board, and dying just moves that token back. Board_Controller holds
     // all three as plain numbers, and its Create sets them, so they are safe to read.
-    if (instance_exists(Board_Controller))
+    // Guarded on the instance the find returned, the pattern used everywhere else here.
+    // While paused Board_Controller is deactivated; nothing here runs and nothing is
+    // reset, so resuming is silent.
+    var a_bc = instance_find(Board_Controller, 0);
+    if (instance_exists(a_bc))
     {
-        var a_bc = instance_find(Board_Controller, 0);
 
         // The roll lands a moment after the die is clicked, when Board_Dice_Roll's
         // animation finishes and sets die_result - so watch for it rather than trying to
@@ -4625,8 +4823,10 @@ if (id == instance_find(Controller, 0))
             }
         }
     }
-    else
+    else if (!instance_exists(Pause))
     {
+        // Not while paused: Board_Controller is deactivated then and reads as absent,
+        // and forgetting the square made resuming announce it all over again.
         a11y_die = -1;
         a11y_bpos = -1;
     }
@@ -4639,7 +4839,20 @@ if (id == instance_find(Controller, 0))
     //
     // Hospital_Telephone_Number.number is the dialled string, which it inserts a dash into
     // after three digits, so reading it back is the exact display a sighted player sees.
-    if (instance_number(Hospital_Phone_Btn) > 0)
+    //
+    // Gated on the receiver rather than on the key family: instance_number is parent-aware
+    // and Hospital_Fish_Tank descends from Hospital_Phone_Btn, so the reception, where the
+    // fish tank stands, took over the whole number row and read digits back to nobody.
+    //
+    // What is said is what the press DID, not which key was pressed. Three ways a key does
+    // nothing at all, every one of them read back as a dialled digit before:
+    //   * the 2 key is missing - Hospital_Phone_Btn2 is invisible with active = 0 until a
+    //     replacement button is fitted, and a press only fits one if it is held. That gap
+    //     is the whole elevator-phone puzzle, and it was never mentioned;
+    //   * off the good-ending route every key's press handler exits at once, and the
+    //     display is replaced by Hospital_Telephone_Error;
+    //   * after the seventh digit the display ignores input for a moment.
+    if (instance_number(Hospital_Phone_Handle) > 0)
     {
         var a_dig = -1;
         for (var a_d = 0; a_d <= 9; a_d += 1)
@@ -4650,6 +4863,11 @@ if (id == instance_find(Controller, 0))
         if (a_dig >= 0)
         {
             var a_ds = string(a_dig);
+            var a_pmiss = 0;   // 1 = the key is missing, 2 = the replacement was just fitted
+            var a_pold = """";
+            var a_ptn0 = instance_find(Hospital_Telephone_Number, 0);
+            if (instance_exists(a_ptn0))
+                a_pold = a_ptn0.number;
             var a_pcount = instance_number(Hospital_Phone_Btn);
             for (var a_p4 = 0; a_p4 < a_pcount; a_p4 += 1)
             {
@@ -4662,6 +4880,23 @@ if (id == instance_find(Controller, 0))
                     {
                         if (a_pb.nbr == a_ds)
                         {
+                            // Exact object test on purpose: only this key has 'active',
+                            // set in both branches of its own Create.
+                            if (a_pb.object_index == Hospital_Phone_Btn2)
+                            {
+                                if (!a_pb.active && ending_good)
+                                {
+                                    a_pmiss = 1;
+                                    if (active_item != -4)
+                                    {
+                                        if (instance_exists(active_item))
+                                        {
+                                            if (active_item.object_index == Item_Telephone_Btn)
+                                                a_pmiss = 2;
+                                        }
+                                    }
+                                }
+                            }
                             with (a_pb)
                                 event_user(0);
                         }
@@ -4672,8 +4907,36 @@ if (id == instance_find(Controller, 0))
             {
                 var a_ptxt = a_ds;
                 var a_tni = instance_find(Hospital_Telephone_Number, 0);
-                if (instance_exists(a_tni))
-                    a_ptxt = a_ds + "". "" + a_tni.number;
+                if (a_pmiss == 1)
+                {
+                    a_ptxt = ""The 2 key is missing. There is only an empty socket where it should be."";
+                    if (a11y_hint)
+                    {
+                        if (instance_number(Item_Telephone_Btn) > 0)
+                            a_ptxt += "" The button you are carrying fits it. Select it in your inventory, then press 2."";
+                        else
+                            a_ptxt += "" A replacement button has to be found somewhere."";
+                    }
+                }
+                else if (a_pmiss == 2)
+                {
+                    a_ptxt = ""You press the button into the empty socket. The 2 key works now."";
+                }
+                else if (!ending_good)
+                {
+                    a_ptxt = ""The key does nothing. The display only says ERROR."";
+                }
+                else if (instance_exists(a_tni))
+                {
+                    // Seven digits that are not a number the phone knows come back as a
+                    // row of dashes, which reads aloud as nothing useful.
+                    if (a_tni.number == ""-------"")
+                        a_ptxt = a_ds + "". Wrong number."";
+                    else if (a_tni.number == a_pold)
+                        a_ptxt = a_ds + "", nothing dialled. "" + a_tni.number;
+                    else
+                        a_ptxt = a_ds + "". "" + a_tni.number;
+                }
                 external_call(a11y_f_speak, a_ptxt, 1);
             }
         }
@@ -4944,7 +5207,25 @@ if (id == instance_find(Controller, 0))
             {
                 with (a_item)
                     event_user(0);
-                a_inv_say = 1;
+                a11y_ipend = 3;
+            }
+
+            // Said a few frames later, and past the release of the key. Spoken on the
+            // Enter frame it was cancelled by the screen reader's own interrupt-on-Enter,
+            // so selecting an item - the step before every item puzzle - was silent. The
+            // world reader holds its presses back for the same reason.
+            if (a_inv_say)
+                a11y_ipend = 0;
+            if (a11y_ipend > 0)
+            {
+                a11y_ipend -= 1;
+                if (a11y_ipend == 0)
+                {
+                    if (keyboard_check(vk_enter))
+                        a11y_ipend = 1;
+                    else
+                        a_inv_say = 1;
+                }
             }
 
             // The instance test is repeated because Enter above ran the item's own user
@@ -5379,10 +5660,19 @@ if (id == instance_find(Controller, 0))
                 {
                     // Two button mechanisms in this game: the title screen and the slot
                     // buttons act on user event 0, the pause menu on a real mouse press.
+                    // And a third: the two No buttons in the confirmation boxes answer
+                    // only to the button being HELD (Mouse 0), not to a press, so firing
+                    // a press at them did nothing and the box simply read itself out again.
+                    // Kind 4 marks them.
                     if (a_kind == 0)
                     {
                         with (a_in)
                             event_user(0);
+                    }
+                    else if (a_kind == 4)
+                    {
+                        with (a_in)
+                            event_perform(ev_mouse, ev_left_button);
                     }
                     else
                     {
@@ -5657,7 +5947,15 @@ if (id == instance_find(Controller, 0))
             }
         }
     }
-    if (a_cut != a11y_cut_last)
+    // Only compared while the test above could actually run. A pause, a popup, a line of
+    // dialogue or the inventory forces a_cut to 0 for as long as it is up, and recording
+    // that made the scene's announcement repeat every time one of them closed - in a
+    // scripted scene with no table entry, 'Something is happening' after every line.
+    var a_cutq = 0;
+    if (!instance_exists(Info) && !instance_exists(Dialogue) && !instance_exists(Pause) &&
+        !a_chap_on && !a11y_inv)
+        a_cutq = 1;
+    if (a_cutq && a_cut != a11y_cut_last)
     {
         a11y_cut_last = a_cut;
         if (a11y_ready)
@@ -5684,7 +5982,8 @@ if (id == instance_find(Controller, 0))
     // did nothing, which is exactly what the offer of it made the mod look like.
     if (a_cut == 1 && a_cutk)
     {
-        if (keyboard_check_pressed(vk_enter) || keyboard_check_pressed(vk_space))
+        if ((keyboard_check_pressed(vk_enter) && !keyboard_check(vk_alt)) ||
+            keyboard_check_pressed(vk_space))
         {
             with (Cutscene)
                 event_perform(ev_mouse, 53);
@@ -5993,10 +6292,12 @@ if (id == instance_find(Controller, 0))
         // Whether this announcement may cut off whatever is already being spoken. Almost
         // everything here should: the player pressed a key and wants an answer now.
         var a_wint = 1;
+        var a_warr = 0;    // this frame is the arrival in a new room
         if (room != a11y_w_room)
         {
             a11y_w_room = room;
             a11y_w_idx = -1;
+            a_warr = 1;
 
             // A press that took us through a door has nothing left to say about the room
             // we have left, and the arrival announcement below is the better answer.
@@ -6042,7 +6343,16 @@ if (id == instance_find(Controller, 0))
                     a11y_w_idx = 0;
                 if (a11y_w_idx >= a_wc)
                     a11y_w_idx = a_wc - 1;
-                if (a11y_w_id != 0)
+                if (a11y_w_id != 0 && a11y_wpend > 0)
+                {
+                    // The press that is still waiting to speak is what removed it. Let
+                    // that sentence out first and read the new focus after it - setting
+                    // a_wspeak here is what the pending block treats as a newer request,
+                    // so 'Rubbish cleared out.' was dropped every single time. 2 = queue the
+                    // re-read, so it cannot cut off '<item> added to your inventory'.
+                    a11y_wpost = 2;
+                }
+                else if (a11y_w_id != 0)
                 {
                     a_wspeak = 1;
 
@@ -6074,20 +6384,38 @@ if (id == instance_find(Controller, 0))
         // gains and loses entries several times a second in the outdoor rooms. Suppressed
         // on a filter change, which announces its own count already.
         if (a11y_wn == 0 && a_wc > 0 && !a_modechg && a11y_ready)
-            external_call(a11y_f_speak, ""Something can be used here now."", 1);
+            external_call(a11y_f_speak, ""Something can be used here now."", 0);
         a11y_wn = a_wc;
 
         var a_wpre = """";
+        var a_mn = ""Everything"";
+        if (a11y_w_mode == 1)
+            a_mn = ""Exits"";
+        if (a11y_w_mode == 2)
+            a_mn = ""Objects"";
+        if (a11y_w_mode == 3)
+            a_mn = ""Scenery"";
+
+        // The view filter outlives the room it was chosen in. Reported as a missing
+        // pick-up: the sink close-up described the hair lying in it, and the list offered
+        // only Go back - because the player had last switched to Exits somewhere else, and
+        // nothing on arrival said so. So a room entered under anything but Everything says
+        // which view it is being read in, and an empty view says how to widen it rather
+        // than staying silent.
+        if (a_warr && !a_modechg && a11y_w_mode != 0)
+        {
+            if (a_wc > 0)
+            {
+                a_wpre = a_mn + "" view. "";
+            }
+            else if (a11y_ready)
+            {
+                external_call(a11y_f_speak, a_mn + "" view, nothing here. A and D change the view."", 0);
+            }
+        }
+
         if (a_modechg)
         {
-            var a_mn = ""Everything"";
-            if (a11y_w_mode == 1)
-                a_mn = ""Exits"";
-            if (a11y_w_mode == 2)
-                a_mn = ""Objects"";
-            if (a11y_w_mode == 3)
-                a_mn = ""Scenery"";
-
             a11y_w_idx = -1;
             if (a_wc > 0)
             {
@@ -6101,6 +6429,45 @@ if (id == instance_find(Controller, 0))
                     external_call(a11y_f_speak, a_mn + "", nothing here."", 1);
                 a_wspeak = 0;
             }
+        }
+
+        // An empty view still answers its keys. F2 is the very key that refills a view
+        // emptied by the clutter filter, and it, F1 and F3 all lived inside the branch
+        // below, so in exactly that case they were silently ignored.
+        if (a_wc == 0 && !a_modechg)
+        {
+            if (keyboard_check_pressed(vk_f1))
+            {
+                if (a11y_area)
+                    a11y_area = 0;
+                else
+                    a11y_area = 1;
+                a11y_setsave = 1;
+                if (a11y_ready)
+                {
+                    if (a11y_area)
+                        external_call(a11y_f_speak, ""Area names off."", 1);
+                    else
+                        external_call(a11y_f_speak, ""Area names on."", 1);
+                }
+            }
+            if (keyboard_check_pressed(vk_f2))
+            {
+                if (a11y_junk)
+                    a11y_junk = 0;
+                else
+                    a11y_junk = 1;
+                a11y_setsave = 1;
+                if (a11y_ready)
+                {
+                    if (a11y_junk)
+                        external_call(a11y_f_speak, ""Clutter hidden."", 1);
+                    else
+                        external_call(a11y_f_speak, ""Clutter shown."", 1);
+                }
+            }
+            if (keyboard_check_pressed(vk_f3) && a11y_ready)
+                external_call(a11y_f_speak, a_mn + "", nothing here."", 1);
         }
 
         if (a_wc > 0)
@@ -6176,7 +6543,9 @@ if (id == instance_find(Controller, 0))
                 a_wspeak = 1;
             }
 
-            if (keyboard_check_pressed(vk_enter) && a11y_w_idx >= 0)
+            // Not with Alt held: Controller's own Step toggles fullscreen on Alt+Enter,
+            // and that walked the player through whatever door had focus as well.
+            if (keyboard_check_pressed(vk_enter) && a11y_w_idx >= 0 && !keyboard_check(vk_alt))
             {
                 var a_wt = ds_list_find_value(a11y_wi, a11y_w_idx);
                 var a_wtn = ds_list_find_value(a11y_wnm, a11y_w_idx);
@@ -6374,7 +6743,7 @@ if (id == instance_find(Controller, 0))
                             {
                                 a_wspeak = 1;
                                 a_wint = 1;
-                                if (a11y_wsay != """")
+                                if (a11y_wsay != """" || a11y_wpost == 2)
                                     a_wint = 0;
                             }
                             a11y_wsay = """";
@@ -7035,6 +7404,26 @@ if (id == instance_find(Controller, 0))
                                     a_wl += "", the hall lights are off"";
                             }
 
+                            // The janitor's door. There is no key, which is exactly what
+                            // a player went looking for: it opens on two story flags.
+                            // 'locked' (its own Create) clears on room start once the cook
+                            // has gone back to the kitchen, and while 'pervert' is set the
+                            // peeper is in there - he is what watches through the hole in
+                            // the shower wall, and he stays until he is dealt with there.
+                            // A press while shut only flashes the light beside the door.
+                            if (a_wnr == ""Hospital_Janitor_Door"" && a11y_hint)
+                            {
+                                if (a_wt2.locked)
+                                {
+                                    if (!a_hlc.cook_kitchen)
+                                        a_wl += "", no key opens it, the cook has to be helped first"";
+                                }
+                                else if (a_hlc.pervert)
+                                {
+                                    a_wl += "", no key opens it, someone spying through the hole in the shower wall has to be dealt with first"";
+                                }
+                            }
+
                             // Same shape again, in the reception. The computer only works
                             // while its cable is plugged in, and the cable is a plain toggle
                             // whose hover is _cursor_hand() either way. Worse, the computer's
@@ -7075,7 +7464,13 @@ if (id == instance_find(Controller, 0))
                 {
                     var a_px = a_wt2.x;
                     var a_py = a_wt2.y;
-                    if (a_wt2.sprite_index != -1)
+                    // Proximity targets stay on their ORIGIN: that is the point their own
+                    // Step measures the pointer from. Forest_Leech's origin sits about
+                    // fifty pixels above its box centre at full size - twenty-five at the
+                    // half size it starts at - and it only drinks while the pointer is
+                    // within twenty, so aiming at the centre meant it never let go and the
+                    // cauldron refused it for good.
+                    if (a_wt2.sprite_index != -1 && a_wnr != ""@prox"")
                     {
                         a_px = a_wt2.bbox_left + ((a_wt2.bbox_right - a_wt2.bbox_left) / 2);
                         a_py = a_wt2.bbox_top + ((a_wt2.bbox_bottom - a_wt2.bbox_top) / 2);
@@ -7312,6 +7707,13 @@ if (!surface_exists(info_surface))
 // reading one that is not set is fatal. Everything is read off Controller instance 0,
 // which is the only one that does accessibility work - this event fires on every instance.
 string escapeFix = @"
+// Controller is persistent AND placed in the main menu room, so going back to the title
+// can leave two of them, and Key Press runs on both. The first would close the inventory
+// or a popup and exit, and the second, finding nothing open any more, fell through to the
+// game's handler and opened the pause menu on the same keypress. Only the first handles
+// Escape at all - the same rule the tick follows.
+if (id != instance_find(Controller, 0))
+    exit;
 var a_mk = instance_find(Worm_February, 0);
 if (instance_exists(a_mk))
 {
@@ -7328,6 +7730,13 @@ if (instance_exists(a_mk))
         a_mk.a11y_sig = """";
         exit;
     }
+    // Everything after the settings screen is about the world, and while the pause menu is
+    // up the world is deactivated: an Info popup or a computer window behind the menu
+    // still answers instance_exists, so these branches would swallow Escape and the menu
+    // could not be closed. The tick keeps the marker active through a pause now, which is
+    // what makes this reachable at all.
+    if (!instance_exists(Pause))
+    {
     if (a_mk.a11y_inv)
     {
         a_mk.a11y_inv = 0;
@@ -7364,6 +7773,7 @@ if (instance_exists(a_mk))
                 instance_destroy();
         _sound_play_simple(471, 100, 0);
         exit;
+    }
     }
     }
 }

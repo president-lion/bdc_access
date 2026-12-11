@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal
 
 REM ---------------------------------------------------------------------------
 REM Bad Dream: Coma - Accessibility installer
